@@ -5,6 +5,7 @@ import { routeState, stepRoute } from '../storage/database.js';
 import { bundle, MAX_ITEMS, readBundle } from '../transport/bundle.js';
 import { authenticateConfirmation, makeConfirmation } from '../transport/confirm.js';
 import { authenticateEnvelope, enforceArrival } from '../transport/seal.js';
+import { withdrawalBlocks } from './withdrawal.js';
 import { register } from './register.js';
 
 function savedIncoming(context, row) {
@@ -56,7 +57,12 @@ function settle(q, context, route, now) {
       discarded.push({ route: route.name, sequence: row.seq, digest: row.digest, reason: 'chain-mismatch' });
       break;
     }
-    const outcome = register(q, context, packet, now);
+    // A verified withdrawal naming this exact envelope, received before the
+    // decision, prevents the posting even when the original arrived first and
+    // was only buffered. The chain position still closes and advances.
+    const outcome = withdrawalBlocks(q, route.name, row.seq, row.digest, now)
+      ? 'withdrawn'
+      : register(q, context, packet, now);
     const proof = makeConfirmation(context, packet, row.arrived_at, now, outcome);
     const written = q.run(`UPDATE inbound SET outcome=?,receipt=?,receipt_digest=?,decided_at=?
       WHERE route=? AND seq=? AND outcome IS NULL`, outcome, serialize(proof.document), proof.fingerprint, now, route.name, row.seq);

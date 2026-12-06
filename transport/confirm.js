@@ -8,6 +8,7 @@ const FIELDS = ['version', 'directory', 'route', 'sender', 'receiver', 'sequence
 export const OUTCOMES = [
   'applied', 'already-applied', 'expired', 'unreadable', 'route-scope', 'observation-time',
   'older-revision', 'revision-conflict', 'revision-gap', 'identity-change', 'observation-regressed',
+  'withdrawn',
 ];
 
 function signedBytes(body) {

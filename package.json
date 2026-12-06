@@ -9,6 +9,7 @@
     "start": "node bin/visit-exchange.js",
     "test": "node --test tests/*.test.js",
     "build": "node bin/build.js",
-    "acceptance": "node bin/acceptance.js"
+    "acceptance": "node bin/acceptance.js && node bin/withdrawal-demo.js",
+    "withdrawal-demo": "node bin/withdrawal-demo.js"
   }
 }

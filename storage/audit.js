@@ -78,6 +78,27 @@ function checkReference(q, row) {
       return settled?.digest === row.envelope && settled.receipt_digest === row.evidence &&
         settled.decided_at === row.at && settled.outcome === row.outcome;
     }
+    case 'withdrawal-issued': {
+      const withdrawal = q.get('SELECT digest, envelope, requested_at FROM withdrawals WHERE route=? AND seq=?', row.route, row.seq);
+      return withdrawal?.envelope === row.envelope && withdrawal.digest === row.evidence &&
+        withdrawal.requested_at === row.at && row.evidence !== null && row.outcome === null;
+    }
+    case 'withdrawal-confirmed': {
+      const withdrawal = q.get(`SELECT w.envelope AS envelope, w.receipt_digest AS receipt, w.learned_at AS learned,
+        w.decision AS decision FROM withdrawals w WHERE w.route=? AND w.seq=?`, row.route, row.seq);
+      return withdrawal?.envelope === row.envelope && withdrawal.receipt === row.evidence &&
+        withdrawal.learned === row.at && withdrawal.decision === row.outcome;
+    }
+    case 'withdrawal-received': {
+      const request = q.get('SELECT digest, envelope, received_at FROM withdrawal_requests WHERE route=? AND seq=?', row.route, row.seq);
+      return request?.envelope === row.envelope && request.digest === row.evidence &&
+        request.received_at === row.at && row.outcome === null;
+    }
+    case 'withdrawal-decided': {
+      const request = q.get('SELECT receipt_digest, decided_at, status FROM withdrawal_requests WHERE route=? AND seq=?', row.route, row.seq);
+      return request?.receipt_digest === row.evidence && request.decided_at === row.at &&
+        request.status === row.outcome;
+    }
     default:
       return false;
   }

@@ -10,7 +10,7 @@ import { authenticateEnvelope, makeEnvelope } from '../transport/seal.js';
 const MAX_ENVELOPE = 10_000;
 const MAX_RECEIPT = 4096;
 
-function storedEnvelope(context, row) {
+export function storedEnvelope(context, row) {
   const seal = authenticateEnvelope(context, parse(row.envelope, 'stored envelope', MAX_ENVELOPE), 'sender');
   requireThat(seal.fingerprint === row.digest && seal.header.route === row.route && seal.header.sequence === row.seq &&
     seal.header.issuedAt === row.sent_at && seal.header.expiresAt === row.expires_at,

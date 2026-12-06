@@ -2,11 +2,16 @@ import { allowed, disposition } from '../contract/notice.js';
 import { digest, GENESIS, parse, requireThat, serialize } from '../contract/value.js';
 import { authenticateConfirmation, bindConfirmation } from '../transport/confirm.js';
 import { authenticateEnvelope, enforceArrival, unsealNotice } from '../transport/seal.js';
+import {
+  authenticateWithdrawal, authenticateWithdrawalReceipt, bindWithdrawalReceipt,
+} from '../transport/withdraw.js';
 import { readyNotice } from './register.js';
+import { withdrawalPrecededDecision } from './withdrawal.js';
 
 const PAGE = 64;
 const ENVELOPE_SIZE = 10_000;
 const RECEIPT_SIZE = 4096;
+const WITHDRAWAL_SIZE = 8192;
 
 function authenticateStored(context, route, row, side) {
   const item = authenticateEnvelope(context, parse(row.envelope, 'stored envelope', ENVELOPE_SIZE), side);
@@ -64,10 +69,85 @@ export function reconcileSender(q, context, route, stored) {
   }
   requireThat(sequence === stored.head_seq && head === stored.head_digest && contiguous === stored.confirmed_seq,
     'ledger-frontier', 'Rebuilt sender frontier differs from the stored frontier');
-  return { route: route.name, committedPositions: sequence, confirmed, confirmedThrough: contiguous };
+  return { route: route.name, committedPositions: sequence, confirmed, confirmedThrough: contiguous,
+    withdrawals: reconcileSenderWithdrawals(q, context, route) };
 }
 
-function replayNotice(context, item, now, latest) {
+function reconcileSenderWithdrawals(q, context, route) {
+  const rows = q.all('SELECT * FROM withdrawals WHERE route=? ORDER BY seq', route.name);
+  for (const row of rows) {
+    const doc = authenticateWithdrawal(context, parse(row.document, 'stored withdrawal', WITHDRAWAL_SIZE), 'sender');
+    requireThat(doc.fingerprint === row.digest && doc.body.route === route.name &&
+      doc.body.sequence === row.seq && doc.body.envelope === row.envelope &&
+      doc.body.operation === row.operation && doc.body.reason === row.reason &&
+      doc.body.requestedAt === row.requested_at,
+    'ledger-withdrawal', 'A stored withdrawal no longer matches its signed document');
+    requireDispatchEvent(q, route, { seq: row.seq, digest: row.envelope },
+      'withdrawal-issued', row.requested_at, doc.fingerprint);
+    if (row.receipt) {
+      const receipt = authenticateWithdrawalReceipt(context,
+        parse(row.receipt, 'stored withdrawal receipt', RECEIPT_SIZE), 'sender');
+      requireThat(receipt.fingerprint === row.receipt_digest && receipt.body.status === row.decision,
+        'ledger-withdrawal', 'A recorded withdrawal receipt no longer matches its signed document');
+      bindWithdrawalReceipt(receipt, doc, row.learned_at);
+      requireDispatchEvent(q, route, { seq: row.seq, digest: row.envelope },
+        'withdrawal-confirmed', row.learned_at, receipt.fingerprint);
+    }
+  }
+  return rows.length;
+}
+
+function reconcileReceiverWithdrawals(q, context, route) {
+  const rows = q.all('SELECT * FROM withdrawal_requests WHERE route=? ORDER BY seq', route.name);
+  for (const row of rows) {
+    const doc = authenticateWithdrawal(context, parse(row.document, 'stored withdrawal', WITHDRAWAL_SIZE), 'receiver');
+    requireThat(doc.fingerprint === row.digest && doc.body.route === route.name &&
+      doc.body.sequence === row.seq && doc.body.envelope === row.envelope &&
+      doc.body.operation === row.operation && doc.body.reason === row.reason &&
+      doc.body.requestedAt <= row.received_at + route.futureSkewMs,
+    'ledger-withdrawal', 'A stored withdrawal does not match its recorded request');
+    const receipt = authenticateWithdrawalReceipt(context,
+      parse(row.receipt, 'stored withdrawal receipt', RECEIPT_SIZE), 'receiver');
+    requireThat(receipt.fingerprint === row.receipt_digest && receipt.body.status === row.status &&
+      receipt.body.receivedAt === row.received_at && receipt.body.decidedAt === row.decided_at &&
+      receipt.body.withdrawal === row.digest && receipt.body.envelope === row.envelope,
+    'ledger-withdrawal', 'A stored withdrawal receipt does not match the request');
+    requireDispatchEvent(q, route, { seq: row.seq, digest: row.envelope },
+      'withdrawal-received', row.received_at, row.digest);
+    requireDispatchEvent(q, route, { seq: row.seq, digest: row.envelope },
+      'withdrawal-decided', row.decided_at, row.receipt_digest);
+    const inbound = q.get('SELECT outcome, digest, decided_at FROM inbound WHERE route=? AND seq=?',
+      route.name, row.seq);
+    if (row.status === 'already-applied') {
+      requireThat(inbound?.outcome === 'applied', 'ledger-withdrawal',
+        'An already-applied withdrawal receipt lacks an applied intake position');
+    }
+    if (row.status === 'withdrawn' || inbound?.outcome === 'withdrawn') {
+      requireThat(inbound?.outcome === 'withdrawn' && inbound.digest === row.envelope &&
+        row.received_at <= inbound.decided_at, 'ledger-withdrawal',
+        'A withdrawn position lacks a matching in-time withdrawal request');
+    }
+  }
+  // Every terminal 'withdrawn' position must be explained by a verified request.
+  const withdrawn = q.all(`SELECT w.seq AS seq, w.digest AS digest, i.decided_at AS decided_at
+    FROM inbound i JOIN withdrawal_requests w ON w.route=i.route AND w.seq=i.seq
+    WHERE i.route=? AND i.outcome='withdrawn' AND w.envelope=i.digest
+      AND w.received_at <= i.decided_at`, route.name);
+  const count = q.get(`SELECT count(*) AS count FROM inbound WHERE route=? AND outcome='withdrawn'`,
+    route.name).count;
+  requireThat(withdrawn.length === count, 'ledger-withdrawal',
+    'A withdrawn intake position has no matching withdrawal evidence');
+  return rows.length;
+}
+
+function replayNotice(q, context, item, now, latest) {
+  // Reproduce the original intake decision, including a withdrawal that was
+  // recorded before the position was decided. A later withdrawal (the
+  // already-applied case) must not change the historical outcome. Audit order
+  // is used so equal clock ticks cannot reverse the facts.
+  if (withdrawalPrecededDecision(q, item.route.name, item.header.sequence, item.fingerprint)) {
+    return { outcome: 'withdrawn' };
+  }
   const admitted = readyNotice(context, item, now);
   if (!admitted.entry) return admitted;
   const { entry } = admitted;
@@ -101,7 +181,7 @@ function checkReceiveRow(q, context, route, row, chain, latest) {
     receipt.body.outcome === row.outcome && receipt.fingerprint === row.receipt_digest,
     'ledger-confirmation', 'Terminal state differs from the locally signed confirmation');
   requireDispatchEvent(q, route, row, 'decided', row.decided_at, receipt.fingerprint);
-  const decision = replayNotice(context, item, row.decided_at, latest);
+  const decision = replayNotice(q, context, item, row.decided_at, latest);
   requireThat(decision.outcome === row.outcome, 'ledger-disposition', 'Historical reason does not match the original intake facts');
   compareApplied(q, route, row, decision, latest);
   return item.fingerprint;
@@ -134,5 +214,6 @@ export function reconcileReceiver(q, context, route, stored) {
       'ledger-pending', 'Buffered envelope no longer fits the recorded receive gap');
     requireDispatchEvent(q, route, row, 'received', row.arrived_at);
   }
-  return { route: route.name, committedPositions: sequence, pending: pending.length, openNotices: latest.size };
+  return { route: route.name, committedPositions: sequence, pending: pending.length,
+    openNotices: latest.size, withdrawals: reconcileReceiverWithdrawals(q, context, route) };
 }

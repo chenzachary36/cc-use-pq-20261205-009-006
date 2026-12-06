@@ -30,7 +30,7 @@ function selected(q, route, after, limit) {
     WHERE o.route=? AND o.seq>? ORDER BY o.seq LIMIT ?`, route.name, after, limit);
 }
 
-function describe(row, now) {
+function describe(row, now, withdrawal) {
   return {
     sequence: row.seq,
     envelope: row.digest,
@@ -41,6 +41,9 @@ function describe(row, now) {
     acknowledgementLearnedAt: row.learned_at,
     // Even an expired item must reach the receiver to close a chain gap.
     retransmit: row.outcome === null,
+    // The position stays on the todo until its envelope receipt arrives; the
+    // withdrawal annotation tells the successor a recall is already in flight.
+    withdrawal: withdrawal ?? null,
   };
 }
 
@@ -57,6 +60,13 @@ export function inspectDispatchQueue(db, context, routeName, after, limit, now) 
     const rows = selected(q, route, after, limit + 1);
     const hasMore = rows.length > limit;
     if (hasMore) rows.pop();
+    const withdrawals = new Map(q.all(`SELECT seq, decision, receipt_digest, requested_at, learned_at
+      FROM withdrawals WHERE route=?`, route.name).map(row => [row.seq, {
+        state: row.receipt_digest === null ? 'requested' : 'acknowledged',
+        status: row.decision,
+        requestedAt: row.requested_at,
+        receiptLearnedAt: row.learned_at,
+      }]));
     return {
       route: route.name,
       at: now,
@@ -64,7 +74,7 @@ export function inspectDispatchQueue(db, context, routeName, after, limit, now) 
       confirmedThrough: state.confirmed_seq,
       availableSlots: route.maxOpen - (state.head_seq - state.confirmed_seq),
       ...counts,
-      positions: rows.map(row => describe(row, now)),
+      positions: rows.map(row => describe(row, now, withdrawals.get(row.seq))),
       next: rows.at(-1)?.seq ?? after,
       hasMore,
     };

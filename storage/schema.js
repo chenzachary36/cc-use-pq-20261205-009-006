@@ -39,6 +39,40 @@ CREATE TABLE confirmations (
   PRIMARY KEY (route, seq),
   FOREIGN KEY (route, seq) REFERENCES outgoing(route, seq)
 ) STRICT;
+CREATE TABLE withdrawals (
+  route TEXT NOT NULL REFERENCES routes(name),
+  seq INTEGER NOT NULL CHECK(seq > 0),
+  digest TEXT NOT NULL UNIQUE,
+  envelope TEXT NOT NULL,
+  document TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  requested_at INTEGER NOT NULL,
+  receipt TEXT,
+  receipt_digest TEXT UNIQUE,
+  learned_at INTEGER,
+  decision TEXT,
+  PRIMARY KEY (route, seq),
+  UNIQUE(route, operation),
+  CHECK ((receipt IS NULL AND receipt_digest IS NULL AND learned_at IS NULL AND decision IS NULL)
+      OR (receipt IS NOT NULL AND receipt_digest IS NOT NULL AND learned_at IS NOT NULL AND decision IS NOT NULL))
+) STRICT;
+CREATE TABLE withdrawal_requests (
+  route TEXT NOT NULL REFERENCES routes(name),
+  seq INTEGER NOT NULL CHECK(seq > 0),
+  digest TEXT NOT NULL UNIQUE,
+  envelope TEXT NOT NULL,
+  document TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  received_at INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  receipt TEXT NOT NULL,
+  receipt_digest TEXT NOT NULL UNIQUE,
+  decided_at INTEGER NOT NULL,
+  PRIMARY KEY (route, seq),
+  UNIQUE(route, operation)
+) STRICT;
 CREATE TABLE inbound (
   route TEXT NOT NULL REFERENCES routes(name),
   seq INTEGER NOT NULL CHECK(seq > 0),
@@ -85,4 +119,7 @@ CREATE INDEX route_audit ON audit(route, number);
 CREATE INDEX audit_position ON audit(route, seq, envelope, event);
 CREATE INDEX outstanding_receipts ON inbound(route, seq) WHERE receipt IS NOT NULL;
 CREATE INDEX pending_inbound ON inbound(route, seq) WHERE outcome IS NULL;
+CREATE INDEX sender_withdrawals ON withdrawals(route, seq);
+CREATE INDEX receiver_withdrawal_requests ON withdrawal_requests(route, seq);
+CREATE INDEX outstanding_withdrawal_receipts ON withdrawal_requests(route, seq) WHERE receipt IS NOT NULL;
 `;

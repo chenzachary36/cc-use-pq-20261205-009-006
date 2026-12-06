@@ -49,14 +49,33 @@ function count(value, label, fallback) {
 const COMMANDS = {
   init: { fn: createStation },
   issue: { needed: ['input'], fn: (api, args) => api.issue(readDocument(args.input, 'dispatch request')) },
+  withdraw: { needed: ['input'], fn: (api, args) => api.withdraw(readDocument(args.input, 'withdrawal request')) },
+  withdrawals: { needed: ['route'], extra: ['after', 'limit'], fn: (api, args) => api.withdrawals(args.route,
+    count(args.after, 'after', 0), count(args.limit, 'limit', 32)) },
+  withdrawal: { needed: ['route', 'sequence'], fn: (api, args) => api.withdrawal(args.route, count(args.sequence, 'sequence')) },
+  'withdrawal-receipts': { needed: ['route'], extra: ['after', 'limit'], fn: (api, args) => api.withdrawalReceipts(args.route,
+    count(args.after, 'after', 0), count(args.limit, 'limit', 32)) },
+  'confirm-withdrawals': { needed: ['input'], fn: (api, args) => api.confirmWithdrawals(readDocument(args.input, 'withdrawal receipts')) },
   outgoing: { needed: ['route'], extra: ['after', 'limit'], fn: (api, args) => api.outgoing(args.route,
     count(args.limit, 'limit', 32), count(args.after, 'after', 0)) },
   queue: { needed: ['route'], extra: ['after', 'limit'], fn: (api, args) => api.queue(args.route,
     count(args.after, 'after', 0), count(args.limit, 'limit', 32)) },
-  receive: { needed: ['input'], fn: (api, args) => api.receive(readDocument(args.input, 'envelopes')) },
+  receive: {
+    needed: ['input'],
+    fn: (api, args) => {
+      const raw = readDocument(args.input, 'transfer bundle');
+      return raw && raw.kind === 'withdrawals' ? api.receiveWithdrawals(raw) : api.receive(raw);
+    },
+  },
   confirmations: { needed: ['route'], extra: ['after', 'limit'], fn: (api, args) => api.confirmations(args.route,
     count(args.after, 'after', 0), count(args.limit, 'limit', 32)) },
-  confirm: { needed: ['input'], fn: (api, args) => api.confirm(readDocument(args.input, 'confirmations')) },
+  confirm: {
+    needed: ['input'],
+    fn: (api, args) => {
+      const raw = readDocument(args.input, 'confirmations');
+      return raw && raw.kind === 'withdrawal-receipts' ? api.confirmWithdrawals(raw) : api.confirm(raw);
+    },
+  },
   route: { needed: ['route'], fn: (api, args) => api.route(args.route) },
   position: { needed: ['route', 'sequence'], fn: (api, args) => api.position(args.route, count(args.sequence, 'sequence')) },
   notice: { needed: ['route', 'reference'], extra: ['revision'], fn: (api, args) => api.notice(args.route, args.reference,
